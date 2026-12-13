@@ -3,6 +3,12 @@
 A native Linux fan/pump controller for NZXT Kraken AIO coolers — a daemon
 plus a Slint desktop app, as a replacement for NZXT CAM.
 
+<p align="center">
+  <img src="docs/screenshots/main.png" width="32%" alt="Main window: live temperatures and speeds, mode, night curves">
+  <img src="docs/screenshots/curves.png" width="32%" alt="Pump and fan curve editor, normal and night sets, LCD gauge">
+  <img src="docs/screenshots/settings.png" width="32%" alt="Settings: tray icon, close to tray, start minimized, start on login">
+</p>
+
 Built and tested against a **Kraken 2023 Elite** (`1e71:300c`, firmware
 2.1.0) on Arch Linux. The GUI is developed on COSMIC but is
 desktop-agnostic: it uses Slint's COSMIC style, follows the system
