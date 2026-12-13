@@ -3,9 +3,9 @@
 // handled in src/main.rs.
 
 import { Button, Switch, SpinBox, ComboBox, LineEdit, ScrollView, Palette } from "std-widgets.slint";
-import { CurveEditor, CurvePoint } from "curve.slint";
+import { CurveEditor, CurvePoint, CurveAxis } from "curve.slint";
 
-export { CurvePoint }
+export { CurvePoint, CurveAxis }
 
 component Card inherits Rectangle {
     in property <string> title;
@@ -218,6 +218,18 @@ export component AppWindow inherits Window {
     in property <string> night-fan-path;
     in-out property <int> night-pump-source-index;
     in-out property <int> night-fan-source-index;
+    // Plot ranges per curve (0 pump, 1 fan, 2 night pump, 3 night fan),
+    // recomputed in Rust whenever points, sources or the failsafe change.
+    in property <CurveAxis> pump-axis;
+    in property <CurveAxis> fan-axis;
+    in property <CurveAxis> night-pump-axis;
+    in property <CurveAxis> night-fan-axis;
+    callback curve-axes-changed();
+    changed failsafe-temp => { root.curve-axes-changed(); }
+    changed pump-source-index => { root.curve-axes-changed(); }
+    changed fan-source-index => { root.curve-axes-changed(); }
+    changed night-pump-source-index => { root.curve-axes-changed(); }
+    changed night-fan-source-index => { root.curve-axes-changed(); }
 
     // --- GUI settings ---
     in-out property <bool> tray-enabled: true;
@@ -449,6 +461,7 @@ export component AppWindow inherits Window {
                             path-commands: root.pump-path;
                             show-failsafe: root.pump-source-index == 0;
                             failsafe-temp: root.failsafe-temp;
+                            axis: root.pump-axis;
                             moved(i, t, d) => { root.point-moved(0, i, t, d); }
                             added(t, d) => { root.point-added(0, t, d); }
                             removed(i) => { root.point-removed(0, i); }
@@ -459,6 +472,7 @@ export component AppWindow inherits Window {
                             path-commands: root.fan-path;
                             show-failsafe: root.fan-source-index == 0;
                             failsafe-temp: root.failsafe-temp;
+                            axis: root.fan-axis;
                             moved(i, t, d) => { root.point-moved(1, i, t, d); }
                             added(t, d) => { root.point-added(1, t, d); }
                             removed(i) => { root.point-removed(1, i); }
@@ -469,6 +483,7 @@ export component AppWindow inherits Window {
                             path-commands: root.night-pump-path;
                             show-failsafe: root.night-pump-source-index == 0;
                             failsafe-temp: root.failsafe-temp;
+                            axis: root.night-pump-axis;
                             moved(i, t, d) => { root.point-moved(2, i, t, d); }
                             added(t, d) => { root.point-added(2, t, d); }
                             removed(i) => { root.point-removed(2, i); }
@@ -479,6 +494,7 @@ export component AppWindow inherits Window {
                             path-commands: root.night-fan-path;
                             show-failsafe: root.night-fan-source-index == 0;
                             failsafe-temp: root.failsafe-temp;
+                            axis: root.night-fan-axis;
                             moved(i, t, d) => { root.point-moved(3, i, t, d); }
                             added(t, d) => { root.point-added(3, t, d); }
                             removed(i) => { root.point-removed(3, i); }

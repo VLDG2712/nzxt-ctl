@@ -14,17 +14,28 @@ export struct CurvePoint {
     duty: int,    // %, 0..100
 }
 
+// The plot's temperature range and grid, computed in Rust (model::axis_for)
+// from the curve's source and points.
+export struct CurveAxis {
+    min: float,
+    max: float,
+    ticks: [int],
+}
+
 component CurvePlot inherits Rectangle {
     in property <[CurvePoint]> points;
     in property <string> path-commands;
     in property <bool> show-failsafe;
     in property <int> failsafe-temp;
+    in property <CurveAxis> axis: { min: 0, max: 150, ticks: [0, 30, 60, 90, 120, 150] };
 
     callback moved(int, float, int);
     callback added(float, int);
     callback removed(int);
 
-    private property <float> temp-max: 150;
+    private property <float> temp-min: self.axis.min;
+    private property <float> temp-max: self.axis.max;
+    private property <float> temp-span: max(1, self.temp-max - self.temp-min);
     private property <length> pad-l: 40px;
     private property <length> pad-r: 14px;
     private property <length> pad-t: 10px;
@@ -32,10 +43,10 @@ component CurvePlot inherits Rectangle {
     private property <length> plot-w: self.width - self.pad-l - self.pad-r;
     private property <length> plot-h: self.height - self.pad-t - self.pad-b;
 
-    pure function x-for(t: float) -> length { root.pad-l + root.plot-w * (t / root.temp-max) }
+    pure function x-for(t: float) -> length { root.pad-l + root.plot-w * ((t - root.temp-min) / root.temp-span) }
     pure function y-for(d: float) -> length { root.pad-t + root.plot-h * (1 - d / 100) }
     pure function temp-at(x: length) -> float {
-        clamp((x - root.pad-l) / root.plot-w * root.temp-max, 0, root.temp-max)
+        clamp(root.temp-min + (x - root.pad-l) / root.plot-w * root.temp-span, root.temp-min, root.temp-max)
     }
     pure function duty-at(y: length) -> float {
         clamp((1 - (y - root.pad-t) / root.plot-h) * 100, 0, 100)
@@ -63,14 +74,14 @@ component CurvePlot inherits Rectangle {
         font-size: 10px;
         color: Palette.foreground.transparentize(0.4);
     }
-    for t in [0, 30, 60, 90, 120, 150]: Rectangle {
+    for t in root.axis.ticks: Rectangle {
         x: root.x-for(t);
         y: root.pad-t;
         width: 1px;
         height: root.plot-h;
         background: Palette.foreground.transparentize(0.88);
     }
-    for t in [0, 30, 60, 90, 120, 150]: Text {
+    for t in root.axis.ticks: Text {
         x: root.x-for(t) - self.width / 2;
         y: root.height - root.pad-b + 5px;
         text: t + "°";
@@ -113,9 +124,9 @@ component CurvePlot inherits Rectangle {
         y: root.pad-t - self.stroke-width / 2;
         width: root.plot-w + self.stroke-width;
         height: root.plot-h + self.stroke-width;
-        viewbox-x: 0;
+        viewbox-x: root.temp-min;
         viewbox-y: 0;
-        viewbox-width: 150;
+        viewbox-width: root.temp-span;
         viewbox-height: 100;
         fit: fill;
         commands: root.path-commands;
@@ -162,6 +173,7 @@ export component CurveEditor inherits VerticalLayout {
     in property <string> path-commands;
     in property <bool> show-failsafe;
     in property <int> failsafe-temp;
+    in property <CurveAxis> axis;
 
     callback moved(int, float, int);
     callback added(float, int);
@@ -175,6 +187,7 @@ export component CurveEditor inherits VerticalLayout {
         path-commands: root.path-commands;
         show-failsafe: root.show-failsafe;
         failsafe-temp: root.failsafe-temp;
+        axis: root.axis;
         moved(i, t, d) => { root.moved(i, t, d); }
         added(t, d) => { root.added(t, d); }
         removed(i) => { root.removed(i); }

@@ -154,6 +154,14 @@ fn wire_callbacks(ui: &AppWindow) {
 
     ui.on_night_toggled(|on| apply_night(Some(on)));
 
+    ui.on_curve_axes_changed(|| {
+        with_app(|app, ui| {
+            for ch in 0..4 {
+                update_path(app, ui, ch);
+            }
+        });
+    });
+
     ui.on_point_moved(|ch, i, temp, duty| {
         with_app(|app, ui| {
             let model = app.curve(ch);
@@ -228,13 +236,40 @@ fn set_points(model: &VecModel<CurvePoint>, points: &[(f32, i32)]) {
     );
 }
 
+/// Redraws one curve: recomputes its plot range (source, points, failsafe)
+/// and the line within it.
 fn update_path(app: &App, ui: &AppWindow, channel: i32) {
-    let path = SharedString::from(model::curve_path(&points_of(&app.curve(channel))));
+    let points = points_of(&app.curve(channel));
+    let source = match channel {
+        0 => ui.get_pump_source_index(),
+        1 => ui.get_fan_source_index(),
+        2 => ui.get_night_pump_source_index(),
+        _ => ui.get_night_fan_source_index(),
+    };
+    let axis = model::axis_for(source, &points, ui.get_failsafe_temp() as f32);
+    let path = SharedString::from(model::curve_path(&points, &axis));
+    let slint_axis = CurveAxis {
+        min: axis.min,
+        max: axis.max,
+        ticks: ModelRc::new(VecModel::from(axis.ticks)),
+    };
     match channel {
-        0 => ui.set_pump_path(path),
-        1 => ui.set_fan_path(path),
-        2 => ui.set_night_pump_path(path),
-        _ => ui.set_night_fan_path(path),
+        0 => {
+            ui.set_pump_path(path);
+            ui.set_pump_axis(slint_axis);
+        }
+        1 => {
+            ui.set_fan_path(path);
+            ui.set_fan_axis(slint_axis);
+        }
+        2 => {
+            ui.set_night_pump_path(path);
+            ui.set_night_pump_axis(slint_axis);
+        }
+        _ => {
+            ui.set_night_fan_path(path);
+            ui.set_night_fan_axis(slint_axis);
+        }
     }
 }
 

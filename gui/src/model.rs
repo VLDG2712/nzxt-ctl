@@ -137,23 +137,57 @@ pub fn apply_curve(target: &mut config::ChannelCurve, src: &EditedCurve) -> Resu
     Ok(())
 }
 
-/// SVG path commands for the curve line, in data units: x = °C on
-/// 0..TEMP_MAX, y = 100 - duty (so 100 % is at the top). The UI draws it
-/// in a Path whose viewbox is TEMP_MAX x 100, which scales it to the plot.
-/// The line is extended flat to both edges to match duty_for_temp's
+/// The temperature range a curve's plot shows, and where its grid lines go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Axis {
+    pub min: f32,
+    pub max: f32,
+    pub ticks: Vec<i32>,
+}
+
+/// Plot range for a curve, so its working part fills the width instead of
+/// a fixed 0-150 °C: coolant sits around 20-60 °C, CPU/GPU around
+/// 20-100 °C. Widened (to whole tens) to keep every point and, for coolant
+/// curves, the failsafe line visible, so nothing is ever drawn off-chart.
+/// Drags clamp to this range, so it doesn't shift under the pointer.
+pub fn axis_for(source_index: i32, points: &[(f32, i32)], failsafe_c: f32) -> Axis {
+    let liquid = source_index == 0;
+    let (mut lo, mut hi) = if liquid { (20.0f32, 70.0f32) } else { (20.0, 100.0) };
+    for &(t, _) in points {
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    if liquid {
+        hi = hi.max(failsafe_c + 5.0);
+    }
+    let lo = ((lo / 10.0).floor() * 10.0).clamp(0.0, TEMP_MAX - 10.0);
+    let hi = ((hi / 10.0).ceil() * 10.0).clamp(lo + 10.0, TEMP_MAX);
+    let step = match hi - lo {
+        s if s <= 60.0 => 10,
+        s if s <= 120.0 => 20,
+        _ => 30,
+    };
+    let ticks = (lo as i32..=hi as i32).step_by(step).collect();
+    Axis { min: lo, max: hi, ticks }
+}
+
+/// SVG path commands for the curve line, in data units: x = °C, y = 100 -
+/// duty (so 100 % is at the top). The UI draws it in a Path whose viewbox
+/// is the axis range x 100, which scales it to the plot. The line is
+/// extended flat to both edges of the axis to match duty_for_temp's
 /// clamping outside the point range.
-pub fn curve_path(points: &[(f32, i32)]) -> String {
+pub fn curve_path(points: &[(f32, i32)], axis: &Axis) -> String {
     if points.is_empty() {
         return String::new();
     }
     let mut sorted: Vec<(f32, i32)> = points.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let y = |d: i32| 100 - d.clamp(0, 100);
-    let mut s = format!("M 0 {}", y(sorted[0].1));
+    let mut s = format!("M {} {}", axis.min, y(sorted[0].1));
     for (t, d) in &sorted {
-        s.push_str(&format!(" L {} {}", t.clamp(0.0, TEMP_MAX), y(*d)));
+        s.push_str(&format!(" L {} {}", t.clamp(axis.min, axis.max), y(*d)));
     }
-    s.push_str(&format!(" L {} {}", TEMP_MAX, y(sorted[sorted.len() - 1].1)));
+    s.push_str(&format!(" L {} {}", axis.max, y(sorted[sorted.len() - 1].1)));
     s
 }
 
@@ -331,11 +365,35 @@ mod tests {
 
     #[test]
     fn curve_path_is_sorted_and_extended_to_edges() {
-        assert_eq!(curve_path(&[]), "");
+        let axis = Axis { min: 20.0, max: 70.0, ticks: vec![] };
+        assert_eq!(curve_path(&[], &axis), "");
         assert_eq!(
-            curve_path(&[(60.0, 100), (30.0, 40)]),
-            "M 0 60 L 30 60 L 60 0 L 150 0"
+            curve_path(&[(60.0, 100), (30.0, 40)], &axis),
+            "M 20 60 L 30 60 L 60 0 L 70 0"
         );
+    }
+
+    #[test]
+    fn axis_fits_the_source_and_keeps_everything_visible() {
+        // coolant: 20-70, step 10, with a 60 C failsafe
+        let a = axis_for(0, &[(25.0, 45), (38.0, 100)], 60.0);
+        assert_eq!((a.min, a.max), (20.0, 70.0));
+        assert_eq!(a.ticks, vec![20, 30, 40, 50, 60, 70]);
+        // CPU: 20-100, step 20
+        let a = axis_for(1, &[(40.0, 30), (85.0, 100)], 60.0);
+        assert_eq!((a.min, a.max), (20.0, 100.0));
+        assert_eq!(a.ticks, vec![20, 40, 60, 80, 100]);
+        // a point outside widens it to whole tens
+        let a = axis_for(1, &[(12.5, 30), (113.0, 100)], 60.0);
+        assert_eq!((a.min, a.max), (10.0, 120.0));
+        // a high failsafe stays on the coolant chart
+        assert_eq!(axis_for(0, &[(30.0, 50)], 72.0).max, 80.0);
+        // the failsafe never stretches CPU/GPU charts
+        assert_eq!(axis_for(2, &[(30.0, 50)], 120.0).max, 100.0);
+        // hand-edited extremes still fit inside the config limits
+        let a = axis_for(1, &[(0.0, 0), (150.0, 100)], 60.0);
+        assert_eq!((a.min, a.max), (0.0, 150.0));
+        assert_eq!(a.ticks, vec![0, 30, 60, 90, 120, 150]);
     }
 
     #[test]
