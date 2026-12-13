@@ -20,6 +20,37 @@ const TRAY_PNGS: [&[u8]; 4] = [
     include_bytes!("../../assets/logo/krypton-small-48.png"),
 ];
 
+/// Icon name used by the .desktop file, the tray and the package.
+const ICON_NAME: &str = "nzxt-ctl-gui";
+
+static ICON_INSTALLED: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| icon_installed(&icon_data_dirs(), ICON_NAME));
+
+/// $XDG_DATA_HOME then $XDG_DATA_DIRS, with the spec's defaults.
+fn icon_data_dirs() -> Vec<std::path::PathBuf> {
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")));
+    let system = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    home.into_iter().chain(system.split(':').map(std::path::PathBuf::from)).collect()
+}
+
+/// Whether `name` exists in the hicolor theme under any of `data_dirs`, at
+/// one of the sizes the package installs.
+fn icon_installed(data_dirs: &[std::path::PathBuf], name: &str) -> bool {
+    const SIZES: [&str; 5] = ["scalable", "256x256", "48x48", "32x32", "24x24"];
+    data_dirs.iter().any(|d| {
+        SIZES.iter().any(|size| {
+            ["svg", "png"]
+                .iter()
+                .any(|ext| d.join(format!("icons/hicolor/{size}/apps/{name}.{ext}")).is_file())
+        })
+    })
+}
+
 thread_local! {
     static TRAY_PIXMAPS: Vec<ksni::Icon> = TRAY_PNGS.iter().filter_map(|b| decode_argb(b)).collect();
 }
@@ -82,10 +113,12 @@ impl ksni::Tray for KraTray {
         "Krypton".into()
     }
 
-    /// Installed into the hicolor theme by the package. Hosts that can't
-    /// find it (e.g. running from a build dir) fall back to icon_pixmap.
+    /// The themed icon, but only when it is actually installed. Some hosts
+    /// (COSMIC's status area) show a generic placeholder for a name they
+    /// can't resolve instead of falling back to icon_pixmap, so a build run
+    /// without the package's icons sends no name and gets the pixmap.
     fn icon_name(&self) -> String {
-        "nzxt-ctl-gui".into()
+        if *ICON_INSTALLED { ICON_NAME.into() } else { String::new() }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -215,5 +248,17 @@ mod tests {
             assert_eq!(i.data.len(), (i.width * i.height * 4) as usize);
         }
         assert_eq!((icons[0].width, icons[3].width), (22, 48));
+    }
+
+    #[test]
+    fn icon_lookup_finds_only_installed_icons() {
+        let root = std::env::temp_dir().join(format!("nzxt-icons-{}", std::process::id()));
+        let dirs = vec![root.join("home"), root.join("usr")];
+        assert!(!super::icon_installed(&dirs, "nzxt-ctl-gui"));
+        let svg = root.join("usr/icons/hicolor/scalable/apps/nzxt-ctl-gui.svg");
+        std::fs::create_dir_all(svg.parent().unwrap()).unwrap();
+        std::fs::write(&svg, "<svg/>").unwrap();
+        assert!(super::icon_installed(&dirs, "nzxt-ctl-gui"));
+        assert!(!super::icon_installed(&dirs, "something-else"));
     }
 }
