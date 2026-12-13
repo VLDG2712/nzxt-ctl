@@ -1,8 +1,13 @@
-<h1 align="center">nzxt-ctl</h1>
+<p align="center">
+  <img src="assets/logo/krypton.svg" width="128" alt="Krypton logo: the letters Kr inside a cyan-to-pink gauge ring">
+</p>
+
+<h1 align="center">Krypton</h1>
 
 <p align="center">
-  <b>NZXT CAM for Linux:</b> pump and fan curves, night mode, safety failsafe and LCD gauge<br>
-  for NZXT Kraken AIO coolers, as a small Rust daemon plus a native desktop app.
+  <b>An open-source alternative to NZXT CAM for Linux.</b><br>
+  Pump and fan curves, night mode, safety failsafe and LCD gauge for NZXT Kraken AIO coolers,<br>
+  as a small Rust daemon (<code>nzxt-ctl</code>) plus a native desktop app.
 </p>
 
 <p align="center">
@@ -27,7 +32,7 @@ sudo usermod -aG nzxt-ctl "$USER"         # lets the app talk to the daemon; log
 sudo systemctl enable --now nzxt-ctl.service
 ```
 
-Then open **NZXT Control** from your app launcher. For a manual build on
+Then open **Krypton** from your app launcher. For a manual build on
 any distro, see [INSTALL.md](INSTALL.md).
 
 ## Supported hardware
@@ -150,4 +155,11 @@ Not implemented yet:
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE). The logo in [assets/logo](assets/logo) is
+part of this project and under the same license.
+
+---
+
+<sub>Krypton is an independent project, not affiliated with or endorsed by
+NZXT. NZXT, Kraken and CAM are trademarks of their respective owner, used
+here only to say which hardware this software works with.</sub>

@@ -1,12 +1,13 @@
 #!/usr/bin/env xdg-open
 [Desktop Entry]
 Type=Application
-Name=NZXT Control
+Name=Krypton
 GenericName=Cooling Control
-Comment=Pump and fan curve control for NZXT Kraken
+Comment=Pump and fan control for NZXT Kraken coolers
 Exec=nzxt-ctl-gui
-Icon=cpu
+Icon=nzxt-ctl-gui
 Terminal=false
+Keywords=NZXT;Kraken;fan;pump;cooling;AIO;
 Categories=System;Settings;HardwareSettings;
 # Matches the app id the GUI sets (Wayland app_id / X11 WM_CLASS), so docks
 # associate the running window with this entry.

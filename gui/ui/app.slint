@@ -114,6 +114,7 @@ component Segmented inherits HorizontalLayout {
 }
 
 component SettingsPage inherits VerticalLayout {
+    in property <string> app-version;
     in-out property <bool> tray-enabled;
     in-out property <bool> close-to-tray;
     in-out property <bool> start-minimized;
@@ -171,10 +172,44 @@ component SettingsPage inherits VerticalLayout {
             }
         }
     }
+
+    Card {
+        title: "About";
+        HorizontalLayout {
+            spacing: 12px;
+            Image {
+                source: @image-url("../../assets/logo/krypton-128.png");
+                width: 48px;
+                height: 48px;
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: "Krypton " + root.app-version;
+                    font-weight: 600;
+                    color: Palette.foreground;
+                }
+                Text {
+                    text: "Open-source pump and fan control for NZXT Kraken coolers (nzxt-ctl), GPL-3.0.";
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    color: Palette.foreground.transparentize(0.35);
+                }
+            }
+        }
+        Text {
+            text: "Not affiliated with or endorsed by NZXT. NZXT, Kraken and CAM are trademarks of their respective owner.";
+            font-size: 11px;
+            wrap: word-wrap;
+            color: Palette.foreground.transparentize(0.45);
+        }
+    }
 }
 
 export component AppWindow inherits Window {
-    title: "NZXT Control";
+    title: "Krypton";
+    icon: @image-url("../../assets/logo/krypton-256.png");
+    in property <string> app-version;
     preferred-width: 600px;
     preferred-height: 860px;
     min-width: 440px;
@@ -270,8 +305,14 @@ export component AppWindow inherits Window {
                     text: "‹ Back";
                     clicked => { root.show-settings = false; }
                 }
+                if !root.show-settings: Image {
+                    source: @image-url("../../assets/logo/krypton-small-64.png");
+                    width: 28px;
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                }
                 Text {
-                    text: root.show-settings ? "Settings" : "NZXT Control";
+                    text: root.show-settings ? "Settings" : "Krypton";
                     font-size: 20px;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -314,6 +355,7 @@ export component AppWindow inherits Window {
                     start-minimized <=> root.start-minimized;
                     auto-start <=> root.auto-start;
                     tray-available: root.tray-available;
+                    app-version: root.app-version;
                     changed-settings => { root.gui-settings-changed(); }
                 }
 

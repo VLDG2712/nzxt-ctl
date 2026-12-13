@@ -108,10 +108,10 @@ fn desktop_entry(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=NZXT Control\n\
+         Name=Krypton\n\
          Comment=NZXT Kraken pump/fan control\n\
          Exec=\"{}\"\n\
-         Icon=cpu\n\
+         Icon=nzxt-ctl-gui\n\
          Terminal=false\n\
          StartupNotify=false\n",
         escaped

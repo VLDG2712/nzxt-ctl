@@ -58,6 +58,7 @@ fn main() -> anyhow::Result<()> {
     // Creating the window initializes the Slint platform, which
     // set_xdg_app_id needs; it only has to happen before show().
     let ui = AppWindow::new()?;
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     slint::set_xdg_app_id(APP_ID)?;
 
     let gui = settings::load();

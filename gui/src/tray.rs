@@ -11,6 +11,36 @@ use crate::config::Mode;
 use crate::model::MODES;
 use ksni::blocking::{Handle, TrayMethods};
 
+/// The small logo at the sizes panels usually ask for, embedded so the
+/// tray icon works without an installed icon theme.
+const TRAY_PNGS: [&[u8]; 4] = [
+    include_bytes!("../../assets/logo/krypton-small-22.png"),
+    include_bytes!("../../assets/logo/krypton-small-24.png"),
+    include_bytes!("../../assets/logo/krypton-small-32.png"),
+    include_bytes!("../../assets/logo/krypton-small-48.png"),
+];
+
+thread_local! {
+    static TRAY_PIXMAPS: Vec<ksni::Icon> = TRAY_PNGS.iter().filter_map(|b| decode_argb(b)).collect();
+}
+
+/// PNG -> the ARGB32 (network byte order) pixels StatusNotifierItem wants.
+fn decode_argb(bytes: &[u8]) -> Option<ksni::Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let data = buf[..info.buffer_size()]
+        .chunks_exact(4)
+        .flat_map(|p| [p[3], p[0], p[1], p[2]])
+        .collect();
+    Some(ksni::Icon { width: info.width as i32, height: info.height as i32, data })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     ToggleWindow,
@@ -49,11 +79,17 @@ impl ksni::Tray for KraTray {
     }
 
     fn title(&self) -> String {
-        "NZXT Control".into()
+        "Krypton".into()
     }
 
+    /// Installed into the hicolor theme by the package. Hosts that can't
+    /// find it (e.g. running from a build dir) fall back to icon_pixmap.
     fn icon_name(&self) -> String {
-        "cpu".into()
+        "nzxt-ctl-gui".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        TRAY_PIXMAPS.with(|p| p.clone())
     }
 
     fn category(&self) -> ksni::Category {
@@ -62,7 +98,7 @@ impl ksni::Tray for KraTray {
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: "NZXT Control".into(),
+            title: "Krypton".into(),
             description: self.view.tooltip.clone(),
             ..Default::default()
         }
@@ -167,4 +203,17 @@ impl Drop for Tray {
 /// docs recommend skipping it there.
 fn is_sandboxed() -> bool {
     std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn embedded_tray_icons_decode_to_argb() {
+        let icons: Vec<_> = super::TRAY_PNGS.iter().filter_map(|b| super::decode_argb(b)).collect();
+        assert_eq!(icons.len(), super::TRAY_PNGS.len());
+        for i in &icons {
+            assert_eq!(i.data.len(), (i.width * i.height * 4) as usize);
+        }
+        assert_eq!((icons[0].width, icons[3].width), (22, 48));
+    }
 }

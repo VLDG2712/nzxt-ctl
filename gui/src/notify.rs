@@ -27,7 +27,7 @@ fn try_send(summary: &str, body: &str, critical: bool) -> zbus::Result<()> {
         Some("org.freedesktop.Notifications"),
         "Notify",
         &(
-            "NZXT Control",
+            "Krypton",
             0u32,
             if critical { "dialog-warning" } else { "dialog-information" },
             summary,

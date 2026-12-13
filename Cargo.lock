@@ -3467,6 +3467,7 @@ dependencies = [
  "anyhow",
  "ksni",
  "nzxt-ctl-common",
+ "png",
  "serde",
  "serde_json",
  "slint",

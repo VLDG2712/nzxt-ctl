@@ -87,7 +87,12 @@ connect.
 ```sh
 sudo install -Dm755 target/release/nzxt-ctl-gui /usr/local/bin/nzxt-ctl-gui
 sudo install -Dm644 packaging/nzxt-ctl-gui.desktop /usr/share/applications/nzxt-ctl-gui.desktop
+sudo install -Dm644 assets/logo/krypton.svg /usr/share/icons/hicolor/scalable/apps/nzxt-ctl-gui.svg
+sudo install -Dm644 assets/logo/krypton-small-32.png /usr/share/icons/hicolor/32x32/apps/nzxt-ctl-gui.png
+sudo gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
 ```
+
+The app appears in your launcher as **Krypton**.
 
 The .desktop file's name must stay `nzxt-ctl-gui.desktop`: it matches the
 app id the GUI sets, which is how docks/taskbars find its name and icon.
