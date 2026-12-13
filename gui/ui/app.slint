@@ -2,7 +2,7 @@
 // page. Pure presentation - every property is fed and every callback
 // handled in src/main.rs.
 
-import { Button, Switch, SpinBox, ComboBox, ScrollView, Palette } from "std-widgets.slint";
+import { Button, Switch, SpinBox, ComboBox, LineEdit, ScrollView, Palette } from "std-widgets.slint";
 import { CurveEditor, CurvePoint } from "curve.slint";
 
 export { CurvePoint }
@@ -90,6 +90,8 @@ component FormRow inherits VerticalLayout {
 }
 
 // Segmented control: the selected segment is drawn as a primary button.
+// Every segment gets the same width and height, whatever its label:
+// left to the layout, a longer label made a wider button.
 component Segmented inherits HorizontalLayout {
     in property <[string]> options;
     in-out property <int> current;
@@ -98,7 +100,12 @@ component Segmented inherits HorizontalLayout {
     for opt[i] in root.options: Button {
         text: opt;
         primary: i == root.current;
+        // Same min and preferred width for all + equal stretch = equal
+        // widths (an explicit width would be a layout binding loop).
+        min-width: 72px;
+        preferred-width: 0px;
         horizontal-stretch: 1;
+        height: 32px;
         clicked => {
             root.current = i;
             root.selected(i);
@@ -181,6 +188,8 @@ export component AppWindow inherits Window {
     in property <string> pump-status: "-- rpm · --%";
     in property <string> fan-status: "-- rpm · --%";
     in property <bool> failsafe-active;
+    in property <string> pump-alert;
+    in property <string> night-status: "Unknown until the daemon answers.";
     in property <string> daemon-error;
     in-out property <string> status-message;
 
@@ -197,6 +206,19 @@ export component AppWindow inherits Window {
     in-out property <int> pump-source-index;
     in-out property <int> fan-source-index;
 
+    // --- Night ---
+    in-out property <bool> night-scheduled;
+    in-out property <string> night-start;
+    in-out property <string> night-end;
+    // Live: whether night curves are in use (set from the daemon each tick).
+    in-out property <bool> night-active;
+    in property <[CurvePoint]> night-pump-points;
+    in property <[CurvePoint]> night-fan-points;
+    in property <string> night-pump-path;
+    in property <string> night-fan-path;
+    in-out property <int> night-pump-source-index;
+    in-out property <int> night-fan-source-index;
+
     // --- GUI settings ---
     in-out property <bool> tray-enabled: true;
     in-out property <bool> close-to-tray: true;
@@ -207,14 +229,21 @@ export component AppWindow inherits Window {
     callback save();
     callback revert();
     callback gui-settings-changed();
-    // channel: 0 = pump, 1 = fan
+    // Flipping the switch overrides the schedule; flipping it back to what
+    // the schedule says returns to following it (the daemon drops the override).
+    callback night-toggled(bool);
+    // channel: 0 = pump, 1 = fan, 2 = night pump, 3 = night fan
     callback point-moved(int, int, float, int);
     callback point-added(int, float, int);
     callback point-removed(int, int);
     callback point-add-next(int);
 
     private property <bool> show-settings;
-    private property <int> curve-tab;
+    // Curve shown in the editor: channel (0 pump, 1 fan) and set (0 normal,
+    // 1 night) picked separately; curve-tab is the editor/channel number.
+    private property <int> curve-channel;
+    private property <int> curve-set;
+    private property <int> curve-tab: root.curve-set * 2 + root.curve-channel;
     private property <[string]> sources: ["Liquid", "CPU", "GPU"];
 
     VerticalLayout {
@@ -279,6 +308,10 @@ export component AppWindow inherits Window {
                 if !root.show-settings: VerticalLayout {
                     spacing: 12px;
 
+                    if root.pump-alert != "": Banner {
+                        tint: #e5484d;
+                        text: "Pump alert: " + root.pump-alert + " Check that the pump is powered and spinning.";
+                    }
                     if root.failsafe-active: Banner {
                         tint: #e5484d;
                         text: "Failsafe active: liquid temperature ceiling reached, cooling forced to 100%.";
@@ -326,6 +359,14 @@ export component AppWindow inherits Window {
                             color: Palette.foreground.transparentize(0.3);
                         }
                         FormRow {
+                            label: "Night curves";
+                            hint: root.night-status;
+                            Switch {
+                                checked <=> root.night-active;
+                                toggled => { root.night-toggled(self.checked); }
+                            }
+                        }
+                        FormRow {
                             label: "Silent mode duty (%)";
                             SpinBox {
                                 width: 140px;
@@ -351,9 +392,34 @@ export component AppWindow inherits Window {
                     // --- Curves ---
                     Card {
                         title: "Curves";
-                        Segmented {
-                            options: ["Pump", "Case fan"];
-                            current <=> root.curve-tab;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Segmented {
+                                options: ["Pump", "Fan"];
+                                current <=> root.curve-channel;
+                            }
+                            Segmented {
+                                options: ["Normal", "Night"];
+                                current <=> root.curve-set;
+                            }
+                        }
+                        if root.curve-set == 1: FormRow {
+                            label: "Turn on by schedule";
+                            hint: "Night curves replace the normal ones in Auto mode.";
+                            Switch { checked <=> root.night-scheduled; }
+                        }
+                        if root.curve-set == 1 && root.night-scheduled: FormRow {
+                            label: "From / until (HH:MM)";
+                            LineEdit {
+                                width: 100px;
+                                placeholder-text: "23:00";
+                                text <=> root.night-start;
+                            }
+                            LineEdit {
+                                width: 100px;
+                                placeholder-text: "07:00";
+                                text <=> root.night-end;
+                            }
                         }
                         FormRow {
                             label: "React to";
@@ -366,6 +432,16 @@ export component AppWindow inherits Window {
                                 width: 140px;
                                 model: root.sources;
                                 current-index <=> root.fan-source-index;
+                            }
+                            if root.curve-tab == 2: ComboBox {
+                                width: 140px;
+                                model: root.sources;
+                                current-index <=> root.night-pump-source-index;
+                            }
+                            if root.curve-tab == 3: ComboBox {
+                                width: 140px;
+                                model: root.sources;
+                                current-index <=> root.night-fan-source-index;
                             }
                         }
                         if root.curve-tab == 0: CurveEditor {
@@ -387,6 +463,26 @@ export component AppWindow inherits Window {
                             added(t, d) => { root.point-added(1, t, d); }
                             removed(i) => { root.point-removed(1, i); }
                             add-next => { root.point-add-next(1); }
+                        }
+                        if root.curve-tab == 2: CurveEditor {
+                            points: root.night-pump-points;
+                            path-commands: root.night-pump-path;
+                            show-failsafe: root.night-pump-source-index == 0;
+                            failsafe-temp: root.failsafe-temp;
+                            moved(i, t, d) => { root.point-moved(2, i, t, d); }
+                            added(t, d) => { root.point-added(2, t, d); }
+                            removed(i) => { root.point-removed(2, i); }
+                            add-next => { root.point-add-next(2); }
+                        }
+                        if root.curve-tab == 3: CurveEditor {
+                            points: root.night-fan-points;
+                            path-commands: root.night-fan-path;
+                            show-failsafe: root.night-fan-source-index == 0;
+                            failsafe-temp: root.failsafe-temp;
+                            moved(i, t, d) => { root.point-moved(3, i, t, d); }
+                            added(t, d) => { root.point-added(3, t, d); }
+                            removed(i) => { root.point-removed(3, i); }
+                            add-next => { root.point-add-next(3); }
                         }
                     }
 

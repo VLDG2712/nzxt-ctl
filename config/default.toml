@@ -56,7 +56,49 @@ points = [
 [lcd]
 # Drives the Kraken's LCD with a temperature gauge, speaking its USB
 # protocol directly (no liquidctl dependency at runtime). Off by default;
-# toggle here or from the GUI (Save & Apply). See PLAN.md section 3.
+# toggle here or from the GUI (Save & Apply).
 enabled = false
 # Which reading the gauge shows: "cpu", "liquid" or "gpu".
 source = "cpu"
+
+[night]
+# Quieter curves for sleeping. They replace pump_curve/fan_curve in Auto
+# mode only (Performance and Silent win), and the failsafe still applies.
+# scheduled = true follows start/end (local time, may cross midnight);
+# false = only when switched on from the tray or the GUI. A manual switch
+# lasts until the schedule next changes state.
+scheduled = false
+start = "23:00"
+end = "07:00"
+
+[night.pump_curve]
+temp_source = "liquid"
+points = [
+    { temp_c = 20.0, duty_pct = 40 },
+    { temp_c = 35.0, duty_pct = 50 },
+    { temp_c = 45.0, duty_pct = 70 },
+    { temp_c = 50.0, duty_pct = 100 },
+]
+
+[night.fan_curve]
+temp_source = "liquid"
+points = [
+    { temp_c = 20.0, duty_pct = 25 },
+    { temp_c = 35.0, duty_pct = 35 },
+    { temp_c = 45.0, duty_pct = 60 },
+    { temp_c = 50.0, duty_pct = 100 },
+]
+
+[alerts]
+# Pump below this many RPM for pump_stall_secs counts as stalled: logged
+# as "PUMP ALERT" and shown as a desktop notification by the GUI. The pump
+# idles around 500 RPM at its lowest duty, so keep this well under that.
+# 0 disables the alert.
+pump_stall_rpm = 200
+pump_stall_secs = 5
+
+[sensors]
+# Optional: choose the CPU temperature by its label as `sensors` shows it
+# (e.g. "Package id 0", "Tctl", "Tccd1"). Unset = automatic (package/Tdie/
+# Tctl). Read once at daemon start: restart the service after changing it.
+# cpu_label = "Tctl"

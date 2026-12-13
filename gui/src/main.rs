@@ -1,6 +1,7 @@
 pub mod config;
 pub mod ipc_client;
 pub mod model;
+pub mod notify;
 pub mod settings;
 pub mod tray;
 
@@ -24,7 +25,15 @@ struct App {
     cfg: Option<config::Config>,
     pump: Rc<VecModel<CurvePoint>>,
     fan: Rc<VecModel<CurvePoint>>,
+    night_pump: Rc<VecModel<CurvePoint>>,
+    night_fan: Rc<VecModel<CurvePoint>>,
     tray: Option<tray::Tray>,
+    /// Last state read from the daemon (for the tray and alert edges).
+    live: ipc_client::LiveState,
+    /// After a night toggle, the daemon applies it on its next loop (up to
+    /// one poll interval). Until then, keep showing what was asked for
+    /// instead of flipping the switch back for a tick.
+    night_hold_until: Option<std::time::Instant>,
 }
 
 thread_local! {
@@ -59,11 +68,25 @@ fn main() -> anyhow::Result<()> {
 
     let pump = Rc::new(VecModel::<CurvePoint>::default());
     let fan = Rc::new(VecModel::<CurvePoint>::default());
+    let night_pump = Rc::new(VecModel::<CurvePoint>::default());
+    let night_fan = Rc::new(VecModel::<CurvePoint>::default());
     ui.set_pump_points(ModelRc::from(pump.clone()));
     ui.set_fan_points(ModelRc::from(fan.clone()));
+    ui.set_night_pump_points(ModelRc::from(night_pump.clone()));
+    ui.set_night_fan_points(ModelRc::from(night_fan.clone()));
 
     APP.with(|cell| {
-        *cell.borrow_mut() = Some(App { ui: ui.as_weak(), cfg: None, pump, fan, tray: None });
+        *cell.borrow_mut() = Some(App {
+            ui: ui.as_weak(),
+            cfg: None,
+            pump,
+            fan,
+            night_pump,
+            night_fan,
+            tray: None,
+            live: Default::default(),
+            night_hold_until: None,
+        });
     });
 
     with_app(|app, ui| match config::load() {
@@ -129,6 +152,8 @@ fn wire_callbacks(ui: &AppWindow) {
         });
     });
 
+    ui.on_night_toggled(|on| apply_night(Some(on)));
+
     ui.on_point_moved(|ch, i, temp, duty| {
         with_app(|app, ui| {
             let model = app.curve(ch);
@@ -184,7 +209,12 @@ fn wire_callbacks(ui: &AppWindow) {
 
 impl App {
     fn curve(&self, channel: i32) -> Rc<VecModel<CurvePoint>> {
-        if channel == 0 { self.pump.clone() } else { self.fan.clone() }
+        match channel {
+            0 => self.pump.clone(),
+            1 => self.fan.clone(),
+            2 => self.night_pump.clone(),
+            _ => self.night_fan.clone(),
+        }
     }
 }
 
@@ -200,7 +230,12 @@ fn set_points(model: &VecModel<CurvePoint>, points: &[(f32, i32)]) {
 
 fn update_path(app: &App, ui: &AppWindow, channel: i32) {
     let path = SharedString::from(model::curve_path(&points_of(&app.curve(channel))));
-    if channel == 0 { ui.set_pump_path(path) } else { ui.set_fan_path(path) }
+    match channel {
+        0 => ui.set_pump_path(path),
+        1 => ui.set_fan_path(path),
+        2 => ui.set_night_pump_path(path),
+        _ => ui.set_night_fan_path(path),
+    }
 }
 
 /// Resets every editable property to `cfg`, discarding unsaved edits.
@@ -213,11 +248,19 @@ fn load_into_ui(app: &mut App, ui: &AppWindow, cfg: config::Config) {
     ui.set_lcd_source_index(e.lcd_source_index);
     ui.set_pump_source_index(e.pump.source_index);
     ui.set_fan_source_index(e.fan.source_index);
+    ui.set_night_scheduled(e.night_scheduled);
+    ui.set_night_start(e.night_start.into());
+    ui.set_night_end(e.night_end.into());
+    ui.set_night_pump_source_index(e.night_pump.source_index);
+    ui.set_night_fan_source_index(e.night_fan.source_index);
     set_points(&app.pump, &e.pump.points);
     set_points(&app.fan, &e.fan.points);
+    set_points(&app.night_pump, &e.night_pump.points);
+    set_points(&app.night_fan, &e.night_fan.points);
     app.cfg = Some(cfg);
-    update_path(app, ui, 0);
-    update_path(app, ui, 1);
+    for ch in 0..4 {
+        update_path(app, ui, ch);
+    }
     update_tray(app, ui);
 }
 
@@ -230,6 +273,17 @@ fn collect_edits(app: &App, ui: &AppWindow) -> Edits {
         lcd_source_index: ui.get_lcd_source_index(),
         pump: EditedCurve { source_index: ui.get_pump_source_index(), points: points_of(&app.pump) },
         fan: EditedCurve { source_index: ui.get_fan_source_index(), points: points_of(&app.fan) },
+        night_scheduled: ui.get_night_scheduled(),
+        night_start: ui.get_night_start().to_string(),
+        night_end: ui.get_night_end().to_string(),
+        night_pump: EditedCurve {
+            source_index: ui.get_night_pump_source_index(),
+            points: points_of(&app.night_pump),
+        },
+        night_fan: EditedCurve {
+            source_index: ui.get_night_fan_source_index(),
+            points: points_of(&app.night_fan),
+        },
     }
 }
 
@@ -294,7 +348,13 @@ fn flash(ui: &AppWindow, message: &str) {
 fn refresh() {
     with_app(|app, ui| {
         match ipc_client::get_state() {
-            Ok(state) => {
+            Ok(mut state) => {
+                let held = app.night_hold_until.is_some_and(|t| std::time::Instant::now() < t);
+                if held && state.night_active != app.live.night_active {
+                    state.night_active = app.live.night_active;
+                } else {
+                    app.night_hold_until = None;
+                }
                 let t = LiveText::from_state(&state);
                 ui.set_liquid_temp(t.liquid.into());
                 ui.set_cpu_temp(t.cpu.into());
@@ -302,6 +362,19 @@ fn refresh() {
                 ui.set_pump_status(t.pump.into());
                 ui.set_fan_status(t.fan.into());
                 ui.set_failsafe_active(state.failsafe_active);
+                let mode = app.cfg.as_ref().map_or(config::Mode::Auto, |c| c.mode.active);
+                let scheduled = app.cfg.as_ref().is_some_and(|c| c.night.scheduled);
+                ui.set_night_status(model::night_status(&state, mode, scheduled).into());
+                ui.set_night_active(state.night_active);
+                ui.set_pump_alert(state.pump_alert.clone().unwrap_or_default().into());
+                // Notify on the edge only, not every second it stays on.
+                if let (None, Some(msg)) = (&app.live.pump_alert, &state.pump_alert) {
+                    notify::send("Pump alert".into(), msg.clone(), true);
+                }
+                if let (Some(_), None) = (&app.live.pump_alert, &state.pump_alert) {
+                    notify::send("Pump recovered".into(), "Pump speed is back to normal.".into(), false);
+                }
+                app.live = state;
                 ui.set_daemon_error(SharedString::new());
             }
             // Leave the last-known readings in place rather than blanking
@@ -335,10 +408,22 @@ fn sync_tray(app: &mut App, ui: &AppWindow) {
 fn tray_view(app: &App, ui: &AppWindow) -> tray::TrayView {
     let mode = app.cfg.as_ref().map_or(config::Mode::Auto, |c| c.mode.active);
     let mut tooltip = format!("Liquid {}", ui.get_liquid_temp());
+    if app.live.night_active {
+        tooltip.push_str(" · night curves");
+    }
     if ui.get_failsafe_active() {
         tooltip.push_str(" — FAILSAFE ACTIVE");
     }
-    tray::TrayView { mode, window_visible: ui.window().is_visible(), tooltip }
+    if app.live.pump_alert.is_some() {
+        tooltip.push_str(" — PUMP ALERT");
+    }
+    tray::TrayView {
+        mode,
+        window_visible: ui.window().is_visible(),
+        tooltip,
+        night_active: app.live.night_active,
+        night_override: app.live.night_override,
+    }
 }
 
 fn update_tray(app: &mut App, ui: &AppWindow) {
@@ -363,6 +448,7 @@ fn on_tray_action(action: tray::Action) {
         tray::Action::SetMode(mode) => {
             with_app(|app, ui| apply_mode_from_tray(app, ui, mode));
         }
+        tray::Action::SetNight(night) => apply_night(night),
         tray::Action::Quit => {
             let _ = slint::quit_event_loop();
         }
@@ -391,4 +477,24 @@ fn apply_mode_from_tray(app: &mut App, ui: &AppWindow, mode: config::Mode) {
         Err(SaveError::Write(m)) => ui.set_status_message(m.into()),
     }
     update_tray(app, ui);
+}
+
+/// Live night override (not saved): asks the daemon, then refreshes so the
+/// tray and the Night card show the result straight away instead of after
+/// the next 1 s tick. The daemon applies it on its next loop, so one more
+/// tick may still be needed before night_active flips.
+fn apply_night(night: Option<bool>) {
+    if let Err(e) = ipc_client::set_night(night) {
+        with_app(|_, ui| ui.set_status_message(format!("Night switch failed: {e:#}").into()));
+        return;
+    }
+    if let Some(on) = night {
+        with_app(|app, ui| {
+            app.live.night_active = on;
+            app.night_hold_until = Some(std::time::Instant::now() + Duration::from_secs(6));
+            ui.set_night_active(on);
+            update_tray(app, ui);
+        });
+    }
+    slint::Timer::single_shot(Duration::from_millis(1200), refresh);
 }

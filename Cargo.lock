@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "nzxt-ctl-common"
-version = "0.2.0"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "log",
@@ -3444,10 +3444,11 @@ dependencies = [
 
 [[package]]
 name = "nzxt-ctl-daemon"
-version = "0.2.0"
+version = "0.2.3"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "chrono",
  "ctrlc",
  "env_logger",
  "image",
@@ -3461,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "nzxt-ctl-gui"
-version = "0.2.0"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "ksni",
@@ -3471,6 +3472,7 @@ dependencies = [
  "slint",
  "slint-build",
  "toml",
+ "zbus",
 ]
 
 [[package]]

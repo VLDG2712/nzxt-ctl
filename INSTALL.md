@@ -38,6 +38,12 @@ sudo install -Dm644 systemd/nzxt-ctl.service /etc/systemd/system/nzxt-ctl.servic
 sudo systemctl daemon-reload
 ```
 
+Always install the binary and the unit together: the unit is
+`Type=notify` with a watchdog, so an older binary that doesn't report
+ready would time out at start. The unit's `ExecStopPost` hands pump and fan
+to the cooler's own coolant curve whenever the daemon stops, including after
+a crash.
+
 ## 3. Create the shared group and add yourself to it
 
 The daemon runs as root (it needs to write `/sys/class/hwmon/.../pwm*`), but

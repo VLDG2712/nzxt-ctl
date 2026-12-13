@@ -1,7 +1,12 @@
+mod alert;
 mod control;
+mod fallback;
 mod hwmon;
 mod ipc;
 mod lcd_worker;
+mod night;
+mod resume;
+mod sdnotify;
 
 use anyhow::Result;
 use hwmon::{HwmonChannel, TempSensor};
@@ -10,18 +15,62 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// This project targets the Kraken 2023 Elite specifically (see
-/// CLAUDE.md); its LCD is 640x640. A different Kraken model's LCD
-/// resolution would need this discovered/configured instead.
+/// This project targets the Kraken 2023 Elite (1e71:300c, see lcd.rs),
+/// whose LCD is 640x640. A different Kraken model's LCD resolution would
+/// need this discovered/configured instead.
 const LCD_RESOLUTION: (u32, u32) = (640, 640);
+
+/// Without a daemon pass, duty is re-sent at least this often, in case the
+/// device lost it some way the resume check doesn't see.
+const REASSERT_EVERY: Duration = Duration::from_secs(30);
+
+fn config_path() -> std::path::PathBuf {
+    std::env::var("NZXT_CTL_CONFIG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| Config::default_path())
+}
+
+/// Puts both channels on the cooler's firmware curve (see fallback.rs).
+/// Tries both even if one fails.
+fn hand_over(hwmon_path: &str, cfg: Option<&Config>) -> Result<()> {
+    let (pump_pts, fan_pts) = fallback::for_config(cfg);
+    let mut result = Ok(());
+    for (index, points, name) in [(1, pump_pts, "pump"), (2, fan_pts, "fan")] {
+        match HwmonChannel::new(hwmon_path, index).hand_to_firmware(&points) {
+            Ok(()) => log::info!("{name}: handed to the cooler's firmware curve"),
+            Err(e) => {
+                log::error!("{name}: hand-over to firmware curve FAILED: {e:#}");
+                result = Err(e);
+            }
+        }
+    }
+    result
+}
+
+/// `nzxt-ctl-daemon --hand-to-firmware`: run by systemd's ExecStopPost
+/// after the daemon exits for any reason (crash, kill, watchdog), so the
+/// cooler never stays on the last fixed duty with nothing driving it.
+fn hand_to_firmware_cmd() -> Result<()> {
+    let cfg = match Config::load(&config_path()) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            log::warn!("config unreadable ({e:#}) - using built-in fallback curves");
+            None
+        }
+    };
+    let name = cfg.as_ref().map_or_else(|| "kraken2023elite".to_string(), |c| c.hwmon.device_name.clone());
+    let path = hwmon::discover_hwmon_path_with_retry(&name, Duration::from_secs(5))?;
+    hand_over(&path.to_string_lossy(), cfg.as_ref())
+}
 
 fn main() -> Result<()> {
     env_logger::init();
+    if std::env::args().any(|a| a == "--hand-to-firmware") {
+        return hand_to_firmware_cmd();
+    }
     log::info!("nzxt-ctl-daemon starting");
 
-    let config_path = std::env::var("NZXT_CTL_CONFIG")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| Config::default_path());
+    let config_path = config_path();
 
     let mut cfg = Config::load(&config_path)
         .map_err(|e| anyhow::anyhow!("config load failed ({:?}): {}", config_path, e))?;
@@ -53,7 +102,7 @@ fn main() -> Result<()> {
     // and continue with that reading simply absent from the live state -
     // this should never block fan/pump control, which only depends on
     // liquid_temp_sensor.
-    let cpu_temp_sensor = match hwmon::discover_cpu_temp_sensor() {
+    let cpu_temp_sensor = match hwmon::discover_cpu_temp_sensor(cfg.sensors.cpu_label.as_deref()) {
         Ok(s) => Some(s),
         Err(e) => {
             log::warn!("CPU temp sensor unavailable: {}", e);
@@ -83,10 +132,18 @@ fn main() -> Result<()> {
     lcd.set_enabled(cfg.lcd.enabled);
 
     let reload_flag = Arc::new(AtomicBool::new(false));
-    let shared_state = ipc::start_server(reload_flag.clone(), config_path.clone())?;
+    let (shared_state, ipc_ctx) = ipc::start_server(reload_flag.clone(), config_path.clone())?;
 
     let mut last_pump_duty: Option<u8> = None;
     let mut last_fan_duty: Option<u8> = None;
+    let mut night = night::NightState::default();
+    let mut night_was_active = false;
+    let mut stall = alert::StallDetector::default();
+    let mut pump_alert: Option<String> = None;
+    let mut clocks = resume::now();
+    let mut last_reassert = std::time::Instant::now();
+
+    sdnotify::notify("READY=1");
 
     while running.load(Ordering::SeqCst) {
         if reload_flag.swap(false, Ordering::SeqCst) {
@@ -108,6 +165,54 @@ fn main() -> Result<()> {
                 }
             }
         }
+
+        sdnotify::notify("WATCHDOG=1");
+
+        // After a suspend the device may have lost its duty while the
+        // driver still reports manual mode (see resume.rs): re-send it.
+        let now_clocks = resume::now();
+        let slept = resume::slept(clocks, now_clocks);
+        clocks = now_clocks;
+        if slept >= resume::MIN_SUSPEND {
+            log::info!("resumed after {}s suspended - re-sending pump/fan duty", slept.as_secs());
+            for (ch, name) in [(&pump, "pump"), (&fan, "fan")] {
+                if let Err(e) = ch.force_manual_mode() {
+                    log::warn!("{name}: re-enabling manual mode after resume failed: {e:#}");
+                }
+            }
+            last_pump_duty = None;
+            last_fan_duty = None;
+            last_reassert = std::time::Instant::now();
+        } else if last_reassert.elapsed() >= REASSERT_EVERY {
+            last_pump_duty = None;
+            last_fan_duty = None;
+            last_reassert = std::time::Instant::now();
+        }
+
+        // Night curves: schedule (local time) plus any manual override.
+        let now = chrono::Local::now();
+        let minutes = {
+            use chrono::Timelike;
+            now.hour() * 60 + now.minute()
+        };
+        let scheduled = cfg.night.scheduled_at(minutes);
+        if let Some(request) = ipc_ctx.pending_night.lock().unwrap().take() {
+            night.set_override(request, scheduled);
+        }
+        let night_active = night.resolve(scheduled);
+        if night_active != night_was_active {
+            log::info!(
+                "night curves {} ({})",
+                if night_active { "on" } else { "off" },
+                if night.override_value().is_some() { "manual" } else { "schedule" }
+            );
+            night_was_active = night_active;
+        }
+        let (pump_curve, fan_curve) = if night_active {
+            (&cfg.night.pump_curve, &cfg.night.fan_curve)
+        } else {
+            (&cfg.pump_curve, &cfg.fan_curve)
+        };
 
         let liquid_temp = liquid_temp_sensor.read_celsius().ok();
         let cpu_temp = cpu_temp_sensor.as_ref().and_then(|s| s.read_celsius().ok());
@@ -138,8 +243,8 @@ fn main() -> Result<()> {
             cfg.mode.active,
             failsafe_triggered,
             cfg.mode.silent_duty_pct,
-            &cfg.pump_curve,
-            &cfg.fan_curve,
+            pump_curve,
+            fan_curve,
             liquid_temp,
             cpu_temp,
             gpu_temp,
@@ -149,13 +254,13 @@ fn main() -> Result<()> {
             if pump_duty.is_none() {
                 log::error!(
                     "Auto mode: pump curve's temp source ({:?}) unavailable this cycle, keeping last duty",
-                    cfg.pump_curve.temp_source
+                    pump_curve.temp_source
                 );
             }
             if fan_duty.is_none() {
                 log::error!(
                     "Auto mode: fan curve's temp source ({:?}) unavailable this cycle, keeping last duty",
-                    cfg.fan_curve.temp_source
+                    fan_curve.temp_source
                 );
             }
         }
@@ -188,6 +293,23 @@ fn main() -> Result<()> {
             }
         }
 
+        // Pump stall alert: only reports, never changes duty. A stopped
+        // pump means no flow, so faster fans would not help much; the
+        // coolant failsafe above still covers the heat that follows.
+        let pump_rpm = pump.read_rpm().ok();
+        let new_alert = stall.update(
+            pump_rpm,
+            cfg.alerts.pump_stall_rpm,
+            Duration::from_secs(cfg.alerts.pump_stall_secs.into()),
+            std::time::Instant::now(),
+        );
+        match (&pump_alert, &new_alert) {
+            (None, Some(msg)) => log::error!("PUMP ALERT: {}", msg),
+            (Some(_), None) => log::info!("pump alert cleared (pump at {:?} rpm)", pump_rpm),
+            _ => {}
+        }
+        pump_alert = new_alert;
+
         // Update shared state for IPC clients regardless of whether the
         // curve logic above succeeded - GUI should still see RPM/temps
         // even if, say, only the GPU read failed this cycle.
@@ -196,12 +318,15 @@ fn main() -> Result<()> {
             s.liquid_temp_c = liquid_temp;
             s.cpu_temp_c = cpu_temp;
             s.gpu_temp_c = gpu_temp;
-            s.pump_rpm = pump.read_rpm().ok();
+            s.pump_rpm = pump_rpm;
             s.fan_rpm = fan.read_rpm().ok();
             s.pump_duty_pct = last_pump_duty;
             s.fan_duty_pct = last_fan_duty;
             s.active_mode = Some(cfg.mode.active.label().to_string());
             s.failsafe_active = failsafe_triggered;
+            s.night_active = night_active;
+            s.night_override = night.override_value();
+            s.pump_alert = pump_alert.clone();
         }
 
         lcd.show(
@@ -216,7 +341,11 @@ fn main() -> Result<()> {
         std::thread::sleep(Duration::from_millis(cfg.poll_interval_ms));
     }
 
+    sdnotify::notify("STOPPING=1");
     lcd.shutdown();
+    // Under systemd, ExecStopPost does this too (and is what covers a
+    // crash); doing it here as well covers running the daemon by hand.
+    let _ = hand_over(&hwmon_path_str, Some(&cfg));
     log::info!("nzxt-ctl-daemon exiting cleanly");
     Ok(())
 }

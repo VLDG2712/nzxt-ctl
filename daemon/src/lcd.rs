@@ -1,7 +1,7 @@
 //! Speaks the Kraken's LCD protocol directly (no liquidctl/Python
 //! dependency at runtime). Reverse-engineered via a live USB capture and
 //! cross-checked against liquidctl's own source/docs (GPL-3.0, same
-//! license as this project) - see PLAN.md section 3 for the full writeup.
+//! license as this project).
 //!
 //! Two backends, matching the device's own two interfaces:
 //! - Interface 1 (HID, owned by the `nzxt_kraken3` kernel driver): small
@@ -34,8 +34,8 @@ const BULK_MAGIC: [u8; 12] = [
 
 /// Plain RGBA (4 bytes/px, alpha byte unused) - confirmed rendering
 /// correctly on real hardware (firmware 2.01), despite being the "old"
-/// format path in liquidctl. See PLAN.md for why the fancier documented
-/// modes (0x06/0x08/0x09) turned out to be unnecessary.
+/// format path in liquidctl; the fancier documented modes (0x06/0x08/0x09)
+/// turned out to be unnecessary.
 const DATA_TYPE_RGBA: u8 = 0x02;
 
 /// Two buckets, double-buffered: each new frame is uploaded into the
@@ -206,8 +206,8 @@ fn response_ok(response: &[u8; 64]) -> bool {
     response[14] == 0x01
 }
 
-/// Logs the full raw response on failure - temporary while this protocol
-/// is still being nailed down on real hardware (see PLAN.md section 3).
+/// Logs the full raw response on failure, to diagnose rejections on
+/// firmware versions this hasn't been tested against.
 fn ensure_ok(response: &[u8; 64], what: &str) -> Result<()> {
     if response_ok(response) {
         Ok(())

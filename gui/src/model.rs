@@ -62,6 +62,12 @@ pub struct Edits {
     pub lcd_source_index: i32,
     pub pump: EditedCurve,
     pub fan: EditedCurve,
+    pub night_scheduled: bool,
+    /// "HH:MM" as typed; checked by Config::validate on save.
+    pub night_start: String,
+    pub night_end: String,
+    pub night_pump: EditedCurve,
+    pub night_fan: EditedCurve,
 }
 
 impl Edits {
@@ -74,6 +80,11 @@ impl Edits {
             lcd_source_index: source_index(cfg.lcd.source),
             pump: EditedCurve::from_config(&cfg.pump_curve),
             fan: EditedCurve::from_config(&cfg.fan_curve),
+            night_scheduled: cfg.night.scheduled,
+            night_start: cfg.night.start.clone(),
+            night_end: cfg.night.end.clone(),
+            night_pump: EditedCurve::from_config(&cfg.night.pump_curve),
+            night_fan: EditedCurve::from_config(&cfg.night.fan_curve),
         }
     }
 }
@@ -94,6 +105,13 @@ pub fn build_config(base: &config::Config, e: &Edits) -> Result<config::Config, 
         .ok_or_else(|| format!("Unknown LCD source #{}", e.lcd_source_index))?;
     apply_curve(&mut cfg.pump_curve, &e.pump).map_err(|m| format!("Pump curve: {m}"))?;
     apply_curve(&mut cfg.fan_curve, &e.fan).map_err(|m| format!("Fan curve: {m}"))?;
+    cfg.night.scheduled = e.night_scheduled;
+    cfg.night.start = e.night_start.trim().to_string();
+    cfg.night.end = e.night_end.trim().to_string();
+    apply_curve(&mut cfg.night.pump_curve, &e.night_pump)
+        .map_err(|m| format!("Night pump curve: {m}"))?;
+    apply_curve(&mut cfg.night.fan_curve, &e.night_fan)
+        .map_err(|m| format!("Night fan curve: {m}"))?;
     Ok(cfg)
 }
 
@@ -146,6 +164,22 @@ pub fn next_point(points: &[(f32, i32)]) -> (f32, i32) {
     match points.last() {
         Some(&(t, d)) => ((t + 5.0).min(TEMP_MAX), (d + 10).min(100)),
         None => (20.0, 50),
+    }
+}
+
+/// Hint under the Night curves switch: on/off and why.
+pub fn night_status(s: &LiveState, mode: config::Mode, scheduled: bool) -> String {
+    let why = match (s.night_override.is_some(), scheduled) {
+        (true, true) => "manual, until the schedule next changes",
+        (true, false) => "manual",
+        (false, _) => "by schedule",
+    };
+    match (s.night_active, mode) {
+        (true, config::Mode::Auto) => format!("On ({why})."),
+        (true, m) => format!("On ({why}), but {} mode ignores curves.", m.label()),
+        (false, _) if s.night_override.is_some() => format!("Off ({why})."),
+        (false, _) if scheduled => "Off until the schedule starts.".to_string(),
+        (false, _) => "Off. Set a schedule under Curves → Night.".to_string(),
     }
 }
 
@@ -218,6 +252,9 @@ mod tests {
             fan_curve: sample_curve(),
             poll_interval_ms: 1234,
             lcd: config::LcdConfig::default(),
+            sensors: Default::default(),
+            night: Default::default(),
+            alerts: Default::default(),
         }
     }
 
@@ -299,6 +336,36 @@ mod tests {
             curve_path(&[(60.0, 100), (30.0, 40)]),
             "M 0 60 L 30 60 L 60 0 L 150 0"
         );
+    }
+
+    #[test]
+    fn night_edits_round_trip_and_apply() {
+        let cfg = sample_config();
+        let mut e = Edits::from_config(&cfg);
+        assert_eq!(build_config(&cfg, &e).unwrap().night.start, "23:00");
+        e.night_scheduled = true;
+        e.night_start = " 01:30 ".into();
+        e.night_fan.points = vec![(40.0, 50), (20.0, 20)];
+        let out = build_config(&cfg, &e).unwrap();
+        assert!(out.night.scheduled);
+        assert_eq!(out.night.start, "01:30");
+        assert_eq!(out.night.fan_curve.points[0].temp_c, 20.0, "sorted");
+        assert_eq!(out.pump_curve.points.len(), cfg.pump_curve.points.len(), "day curves untouched");
+    }
+
+    #[test]
+    fn night_status_explains_itself() {
+        let mut s = LiveState::default();
+        assert!(night_status(&s, config::Mode::Auto, false).starts_with("Off. Set a schedule"));
+        assert_eq!(night_status(&s, config::Mode::Auto, true), "Off until the schedule starts.");
+        s.night_active = true;
+        assert_eq!(night_status(&s, config::Mode::Auto, true), "On (by schedule).");
+        s.night_override = Some(true);
+        assert_eq!(night_status(&s, config::Mode::Auto, false), "On (manual).");
+        assert!(night_status(&s, config::Mode::Silent, true).contains("Silent mode ignores curves"));
+        s.night_active = false;
+        s.night_override = Some(false);
+        assert!(night_status(&s, config::Mode::Auto, true).contains("until the schedule next changes"));
     }
 
     #[test]

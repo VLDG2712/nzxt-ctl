@@ -15,6 +15,8 @@ use ksni::blocking::{Handle, TrayMethods};
 pub enum Action {
     ToggleWindow,
     SetMode(Mode),
+    /// Same meaning as ipc_client::set_night.
+    SetNight(Option<bool>),
     Quit,
 }
 
@@ -24,6 +26,8 @@ pub struct TrayView {
     pub mode: Mode,
     pub window_visible: bool,
     pub tooltip: String,
+    pub night_active: bool,
+    pub night_override: Option<bool>,
 }
 
 struct KraTray {
@@ -92,6 +96,19 @@ impl ksni::Tray for KraTray {
                     .iter()
                     .map(|m| RadioItem { label: m.label().into(), ..Default::default() })
                     .collect(),
+            }
+            .into(),
+            MenuItem::Separator,
+            CheckmarkItem {
+                label: "Night curves".into(),
+                checked: self.view.night_active,
+                // Flipping it overrides the schedule until it next changes;
+                // flipping it back to what the schedule says ends the
+                // override (the daemon drops an override equal to the schedule).
+                activate: Box::new(|t: &mut Self| {
+                    dispatch(t.on_action, Action::SetNight(Some(!t.view.night_active)))
+                }),
+                ..Default::default()
             }
             .into(),
             MenuItem::Separator,

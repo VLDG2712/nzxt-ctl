@@ -1,5 +1,5 @@
 # nzxt-ctl
-I was missing this app on linux so me and claude did this!
+
 A native Linux fan/pump controller for NZXT Kraken AIO coolers — a daemon
 plus a Slint desktop app, as a replacement for NZXT CAM.
 
@@ -19,8 +19,21 @@ Wayland or X11.
 - Safety failsafe: if coolant temperature reaches a configured ceiling
   (default 60 °C, editable in the GUI down to a 40 °C floor), both channels
   are forced to 100% regardless of mode
+- **Night curves**: a second, quieter pair of curves for Auto mode, on a
+  schedule (local time, may cross midnight) and/or switched by hand from the
+  tray or window. A manual switch lasts until the schedule next changes, so
+  it suits shift work. The failsafe still applies on top.
+- **Pump stall alert**: pump below 200 RPM (configurable) for 5 s is logged
+  as `PUMP ALERT` and shown as a desktop notification and a red banner
+- **Safe when the daemon isn't running**: whenever it stops (clean stop,
+  crash, kill, or a hang caught by the systemd watchdog), pump and fan are
+  handed to the cooler's own firmware curve on coolant temperature, instead
+  of staying at the last fixed duty. Coolant-based curves are used as they
+  are; CPU/GPU-based ones fall back to a conservative built-in curve.
+  Duty is also re-sent after suspend/resume.
 - Live dashboard: coolant/CPU/GPU temperature, pump/fan RPM and duty
-- System tray icon (StatusNotifierItem) with a mode-changer menu;
+- System tray icon (StatusNotifierItem) with a mode-changer menu and a
+  night-curves toggle;
   close-to-tray, start-minimized and launch-on-login. GNOME needs the
   AppIndicator extension for any tray icon. There is deliberately no
   "minimize to tray": Wayland never tells an app it was minimized.
@@ -39,11 +52,17 @@ interface rather than raw USB, so no custom protocol code is needed:
 - `pwm1`/`fan1` — pump, `pwm2`/`fan2` — fan, `temp1_input` — coolant
 - `pwmN_enable` must be `1` before `pwmN` writes take effect (writes are
   silently ignored otherwise)
+- `pwmN_enable=2` is the cooler's own curve mode (`tempN_auto_point1..40_pwm`,
+  one point per °C from 20 to 59). Points written outside curve mode are
+  only cached by the driver and sent in one go when switching to `2`
 - The `hwmonN` number changes across reboots, so the device is always
   resolved by scanning `/sys/class/hwmon/*/name` for `kraken2023elite`
 
-CPU temperature comes from `coretemp`/`k10temp`/`zenpower`; GPU temperature
-from `nvidia-smi` (optional — if absent, only that reading is unavailable).
+CPU temperature comes from `coretemp`/`k10temp`/`zenpower`, picked by label:
+`Package id 0` on Intel, `Tdie` or `Tctl` on AMD. To use a different one,
+set `[sensors] cpu_label` in the config to any label `sensors` shows (e.g.
+`Tccd1`) and restart the service. GPU temperature comes from `nvidia-smi`
+(optional — if absent, only that reading is unavailable).
 
 ## Architecture
 
@@ -91,17 +110,15 @@ so `poll_interval_ms` must appear *before* the first `[section]`.
 
 Working and verified on hardware: curve control, all three modes, config
 hot-reload, boot persistence via systemd (including a real reboot with a
-cold driver bind, not just a warm restart).
+cold driver bind, not just a warm restart), and the coolant failsafe
+(triggered by real sustained heat).
 
 Not implemented:
 
 - **Custom LCD content** beyond the built-in temperature gauge (images,
   GIFs, other sensors)
 - **RGB control** for the separate `1e71:2012` RGB controller device
-- The failsafe override is covered by unit tests but has not been triggered
-  by real sustained heat
-- CPU temperature uses the first `temp*_input` on the matched hwmon device,
-  which is usually but not always the package sensor
+- AMD GPU temperature (NVIDIA only for now) and more than one GPU
 
 ## License
 

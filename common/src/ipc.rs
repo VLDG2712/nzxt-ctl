@@ -29,6 +29,19 @@ pub struct LiveState {
     /// mode this cycle - surfaced so the GUI can show a clear warning
     /// rather than silent 100% duty with no explanation.
     pub failsafe_active: bool,
+    /// Night curves are in use right now (schedule or manual override).
+    /// They only change duty in Auto mode. `serde(default)` on the new
+    /// fields keeps a newer GUI working against an older daemon.
+    #[serde(default)]
+    pub night_active: bool,
+    /// Manual override from the tray/GUI: Some(true) = night, Some(false)
+    /// = day, None = following the schedule. Clears itself the next time
+    /// the schedule changes state.
+    #[serde(default)]
+    pub night_override: Option<bool>,
+    /// Set while the pump looks stalled: a short human-readable reason.
+    #[serde(default)]
+    pub pump_alert: Option<String>,
 }
 
 /// Requests clients can send over the socket. Direct curve-point mutation
@@ -50,6 +63,14 @@ pub enum Request {
     /// liquid-temp failsafe applies in every mode as before.
     /// Wire form: `{"action":"SetMode","mode":"silent"}`.
     SetMode { mode: crate::config::Mode },
+    /// Override the night schedule until it next changes state, without
+    /// touching the config file. `night`: true = night curves now, false =
+    /// normal curves now, null/absent = back to the schedule.
+    /// Wire form: `{"action":"SetNight","night":true}`.
+    SetNight {
+        #[serde(default)]
+        night: Option<bool>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -61,5 +82,7 @@ pub enum Response {
     /// control loop's next iteration, so `active_mode` in GetState may lag
     /// by up to one poll interval). `mode` is the label, e.g. "Silent".
     ModeSet { mode: String },
+    /// SetNight accepted; applied on the control loop's next iteration.
+    NightSet { night: Option<bool> },
     Error { message: String },
 }

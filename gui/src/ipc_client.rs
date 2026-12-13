@@ -44,3 +44,13 @@ pub fn request_reload() -> Result<()> {
         _ => anyhow::bail!("unexpected response type for ReloadConfig"),
     }
 }
+
+/// Night override: Some(true) = night now, Some(false) = normal now,
+/// None = follow the schedule. Not saved to the config.
+pub fn set_night(night: Option<bool>) -> Result<()> {
+    match send_request(&Request::SetNight { night })? {
+        Response::NightSet { .. } => Ok(()),
+        Response::Error { message } => anyhow::bail!("daemon error: {}", message),
+        _ => anyhow::bail!("unexpected response type for SetNight"),
+    }
+}

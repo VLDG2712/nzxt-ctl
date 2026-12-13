@@ -22,7 +22,7 @@ const SOCKET_GROUP: &str = "nzxt-ctl";
 pub fn start_server(
     reload_flag: Arc<std::sync::atomic::AtomicBool>,
     config_path: PathBuf,
-) -> Result<SharedState> {
+) -> Result<(SharedState, Arc<ConfigCtx>)> {
     let state: SharedState = Arc::new(Mutex::new(LiveState::default()));
 
     // Clean up a stale socket file from a previous run that didn't shut
@@ -67,7 +67,8 @@ pub fn start_server(
     log::info!("IPC socket listening at {}", SOCKET_PATH);
 
     let state_clone = state.clone();
-    let ctx = Arc::new(ConfigCtx { path: config_path, write_lock: Mutex::new(()) });
+    let ctx = Arc::new(ConfigCtx::new(config_path));
+    let ctx_for_loop = ctx.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
@@ -86,7 +87,7 @@ pub fn start_server(
         }
     });
 
-    Ok(state)
+    Ok((state, ctx_for_loop))
 }
 
 /// Cap on a single request line. Real requests are under 100 bytes; an
@@ -100,6 +101,15 @@ const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 pub struct ConfigCtx {
     pub path: PathBuf,
     pub write_lock: Mutex<()>,
+    /// A SetNight request waiting for the control loop: the outer Option
+    /// is "is there a request", the inner one is the request itself.
+    pub pending_night: Mutex<Option<Option<bool>>>,
+}
+
+impl ConfigCtx {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, write_lock: Mutex::new(()), pending_night: Mutex::new(None) }
+    }
 }
 
 /// Rewrite only `[mode] active` in the config file. Written to a temp file
@@ -184,6 +194,11 @@ fn handle_client(
                     }
                 }
             }
+            Ok(Request::SetNight { night }) => {
+                *ctx.pending_night.lock().unwrap() = Some(night);
+                log::info!("night override requested over IPC: {:?}", night);
+                Response::NightSet { night }
+            }
             Err(e) => Response::Error {
                 message: format!("invalid request: {}", e),
             },
@@ -236,7 +251,7 @@ points = [{ temp_c = 20.0, duty_pct = 30 }, { temp_c = 55.0, duty_pct = 100 }]
         let path = dir.join("config.toml");
         std::fs::write(&path, CONFIG).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
-        let ctx = ConfigCtx { path: path.clone(), write_lock: Mutex::new(()) };
+        let ctx = ConfigCtx::new(path.clone());
         let reload = Arc::new(AtomicBool::new(false));
 
         let reply = roundtrip(&ctx, &reload, r#"{"action":"SetMode","mode":"silent"}"#);
@@ -261,13 +276,26 @@ points = [{ temp_c = 20.0, duty_pct = 30 }, { temp_c = 55.0, duty_pct = 100 }]
     }
 
     #[test]
+    fn set_night_queues_the_request_for_the_control_loop() {
+        let ctx = ConfigCtx::new(std::env::temp_dir().join("nzxt-unused.toml"));
+        let reload = Arc::new(AtomicBool::new(false));
+        let reply = roundtrip(&ctx, &reload, r#"{"action":"SetNight","night":true}"#);
+        assert_eq!(reply.trim(), r#"{"status":"NightSet","night":true}"#);
+        assert_eq!(ctx.pending_night.lock().unwrap().take(), Some(Some(true)));
+        // absent = back to the schedule
+        roundtrip(&ctx, &reload, r#"{"action":"SetNight"}"#);
+        assert_eq!(ctx.pending_night.lock().unwrap().take(), Some(None));
+        assert!(!reload.load(Ordering::SeqCst), "no config write, no reload");
+    }
+
+    #[test]
     fn set_mode_refuses_to_touch_a_config_the_daemon_would_reject() {
         let dir = std::env::temp_dir().join(format!("nzxt-ipc-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         let bad = CONFIG.replace("failsafe_temp_c = 60.0", "failsafe_temp_c = 6.0");
         std::fs::write(&path, &bad).unwrap();
-        let ctx = ConfigCtx { path: path.clone(), write_lock: Mutex::new(()) };
+        let ctx = ConfigCtx::new(path.clone());
         let reload = Arc::new(AtomicBool::new(false));
         let reply = roundtrip(&ctx, &reload, r#"{"action":"SetMode","mode":"performance"}"#);
         assert!(reply.contains("suspiciously low"), "{}", reply);

@@ -9,8 +9,18 @@ Description=NZXT Kraken fan/pump curve control daemon
 # TimeoutStartSec below just needs to exceed that.
 
 [Service]
-Type=simple
+# notify: the daemon reports READY=1 once in its control loop, and pings the
+# watchdog every loop. A loop stuck for WatchdogSec (e.g. in nvidia-smi or a
+# sysfs read) is killed and restarted. Poll interval max is 5 s, under it.
+Type=notify
+NotifyAccess=main
+WatchdogSec=15
 ExecStart=/usr/local/bin/nzxt-ctl-daemon
+# Runs after the daemon exits for ANY reason - clean stop, crash, kill,
+# watchdog. Hands pump and fan to the cooler's own coolant curve, so it
+# never sits on the last fixed duty with nothing driving it. See
+# daemon/src/fallback.rs.
+ExecStopPost=/usr/local/bin/nzxt-ctl-daemon --hand-to-firmware
 TimeoutStartSec=45
 Restart=on-failure
 RestartSec=2
